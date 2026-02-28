@@ -11,7 +11,7 @@ from config import *
 # =============================
 
 logging.basicConfig(
-    filename="veille.log",
+    filename=LOG_PATH,
     level=logging.INFO,
     format="%(asctime)s - %(levelname)s - %(message)s"
 )
@@ -20,7 +20,7 @@ logging.basicConfig(
 # DATABASE
 # =============================
 
-conn = sqlite3.connect("database.db")
+conn = sqlite3.connect(DB_PATH)
 cursor = conn.cursor()
 
 cursor.execute("""
