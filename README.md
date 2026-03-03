@@ -82,13 +82,19 @@ pip install -r requirements.txt
 Create `config.py`:
 
 ```python
+# Webhooks configuration
 DISCORD_WEBHOOK_VULN = "..."
 DISCORD_WEBHOOK_NEWS = "..."
 DISCORD_WEBHOOK_REG = "..."
 
+# Thresholds
 MIN_SCORE_VULN = 6
 MIN_SCORE_NEWS = 6
 MIN_SCORE_REG = 8
+
+# Paths
+LOG_PATH = "/yourprojectpath/veille.log"
+DB_PATH = "/yourprojectpath/database.db"
 ```
 
 Run:
