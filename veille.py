@@ -5,6 +5,7 @@ import re
 import logging
 from bs4 import BeautifulSoup
 from config import *
+from urllib.parse import urlparse
 
 # =============================
 # LOGGING
@@ -49,6 +50,14 @@ feeds = [
     "https://www.cnil.fr/fr/rss.xml",
     "https://www.infosecurity-magazine.com/rss/news/"
 ]
+
+SOURCE_WEIGHTS = {
+    "cert.ssi.gouv.fr": 3,
+    "cnil.fr": 3,
+    "bleepingcomputer.com": 1,
+    "thehackernews.com": 1,
+    "infosecurity-magazine.com": 1
+}
 
 # =============================
 # KEYWORDS
@@ -119,26 +128,72 @@ def is_exploited(cve_id):
 # SCORING
 # =============================
 
-def compute_base_score(text):
+def compute_vulnerability_score(text, cvss_score=None, kev=False):
     score = 0
 
-    # Vulnérabilités
+    # Présence CVE
     if "cve-" in text:
-        score += 3
-    if "critical" in text or "critique" in text:
         score += 2
-    if "remote code execution" in text or "exécution de code" in text:
-        score += 3
 
-    # Incidents
-    if "ransomware" in text or "rançongiciel" in text:
-        score += 3
-    if "data breach" in text or "fuite de données" in text:
-        score += 3
+    # Score CVSS
+    if cvss_score:
+        if cvss_score >= 9:
+            score += 5
+        elif cvss_score >= 7:
+            score += 4
+        elif cvss_score >= 5:
+            score += 2
 
-    # Géographique
-    if "france" in text or "europe" in text or "ue" in text:
-        score += 1
+    # Exploitation active (CISA KEV)
+    if kev:
+        score += 5
+
+    # Mots clés critiques
+    critical_keywords = [
+        "zero-day",
+        "remote code execution",
+        "rce",
+        "privilege escalation",
+        "actively exploited",
+        "exploit available",
+    ]
+
+    for keyword in critical_keywords:
+        if keyword in text:
+            score += 2
+
+    return score
+
+def compute_news_score(text):
+    score = 0
+
+    strong_keywords = [
+        "ransomware",
+        "data breach",
+        "cyberattack",
+        "cyber attack",
+        "massive breach",
+        "leak",
+        "hacked",
+        "compromise"
+    ]
+
+    medium_keywords = [
+        "malware",
+        "phishing",
+        "botnet",
+        "ddos",
+        "cybercrime",
+        "attack campaign"
+    ]
+
+    for keyword in strong_keywords:
+        if keyword in text:
+            score += 3
+
+    for keyword in medium_keywords:
+        if keyword in text:
+            score += 1
 
     return score
 
@@ -160,29 +215,52 @@ def compute_regulation_score(text):
 
     return score
 
+def get_source_weight(url):
+
+    domain = urlparse(url).netloc.lower()
+
+    for source in SOURCE_WEIGHTS:
+        if source in domain:
+            return SOURCE_WEIGHTS[source]
+
+    return 0
+
 # =============================
 # CLASSIFICATION
 # =============================
 
 def classify(text):
-    if re.search(r'cve-\d{4}-\d+', text):
-        return "vuln"
+    vuln_keywords = [
+        "cve-",
+        "vulnerability",
+        "zero-day",
+        "security flaw",
+        "patch",
+        "remote code execution",
+        "rce"
+    ]
 
-    if any(word in text for word in [
-        "ransomware", "rançongiciel",
-        "breach", "fuite", "attaque"
-    ]):
-        return "news"
+    regulation_keywords = [
+        "nis2",
+        "dora",
+        "gdpr",
+        "rgpd",
+        "regulation",
+        "compliance",
+        "directive",
+        "cnil",
+        "enisa"
+    ]
 
-    if any(word in text for word in [
-        "nis2", "dora", "rgpd", "gdpr",
-        "regulation", "directive",
-        "règlement", "conformité",
-        "sanction", "compliance"
-    ]):
-        return "reg"
+    for keyword in vuln_keywords:
+        if keyword in text:
+            return "vuln"
 
-    return None
+    for keyword in regulation_keywords:
+        if keyword in text:
+            return "reg"
+
+    return "news"
 
 # =============================
 # SUMMARY
@@ -242,45 +320,36 @@ logging.info("Démarrage veille")
 
 for feed_url in feeds:
     feed = feedparser.parse(feed_url)
-
+    logging.info(f"Entrées trouvées : {len(feed.entries)}")
     for entry in feed.entries:
 
         article_id = entry.link
 
         if already_sent(article_id):
             continue
-
+        logging.info(f"Nouvel article trouvé : {article_id}")
+        
         title = entry.title
         summary = entry.summary if "summary" in entry else ""
         text = (title + " " + summary).lower()
 
         category = classify(text)
-        if not category:
-            continue
-
-        score = compute_base_score(text)
-
+    
         if category == "reg":
-            score += compute_regulation_score(text)
+            score = compute_regulation_score(text)
 
-        cve_id = extract_cve(text)
-        cvss_score = None
-        exploited = False
+        elif category =="vuln": 
+            cve_id = extract_cve(text)
+            if cve_id:
+                cvss_score = get_cvss_score(cve_id)
+                exploited = is_exploited(cve_id)
+                score = compute_vulnerability_score(text, cvss_score, exploited)
+            else:
+                score = compute_vulnerability_score(text)
+        else : 
+            score = compute_news_score(text)
 
-        if cve_id:
-            cvss_score = get_cvss_score(cve_id)
-            exploited = is_exploited(cve_id)
-
-            if cvss_score:
-                if cvss_score >= 9:
-                    score += 4
-                elif cvss_score >= 8:
-                    score += 3
-                elif cvss_score >= 7:
-                    score += 2
-
-            if exploited:
-                score += 5
+        score += get_source_weight(article_id)
 
         # Seuils
         if category == "vuln" and score < MIN_SCORE_VULN:
