@@ -3,6 +3,7 @@ import requests
 import sqlite3
 import re
 import logging
+import time
 from bs4 import BeautifulSoup
 from config import *
 from urllib.parse import urlparse
@@ -29,6 +30,44 @@ CREATE TABLE IF NOT EXISTS articles (
     id TEXT PRIMARY KEY
 )
 """)
+
+cursor.executescript("""
+CREATE TABLE IF NOT EXISTS alert_articles (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    article_url TEXT    NOT NULL UNIQUE,
+    title       TEXT    NOT NULL,
+    category    TEXT    NOT NULL,
+    source      TEXT    NOT NULL,
+    score       INTEGER NOT NULL,
+    summary     TEXT,
+    published   TEXT,
+    collected   TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS vulnerabilities (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    article_url TEXT    NOT NULL UNIQUE,
+    cve_id      TEXT,
+    cvss_score  REAL,
+    exploited   INTEGER NOT NULL DEFAULT 0,
+    detected    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS feed_stats (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_time        TEXT    NOT NULL DEFAULT (datetime('now')),
+    feed_url        TEXT    NOT NULL,
+    source          TEXT    NOT NULL,
+    entries_seen    INTEGER NOT NULL DEFAULT 0,
+    entries_new     INTEGER NOT NULL DEFAULT 0,
+    entries_sent    INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_alert_articles_category   ON alert_articles(category);
+CREATE INDEX IF NOT EXISTS idx_alert_articles_collected  ON alert_articles(collected);
+CREATE INDEX IF NOT EXISTS idx_alert_articles_source     ON alert_articles(source);
+CREATE INDEX IF NOT EXISTS idx_vulnerabilities_exploited ON vulnerabilities(exploited);
+""")
 conn.commit()
 
 def already_sent(article_id):
@@ -38,6 +77,36 @@ def already_sent(article_id):
 def mark_as_sent(article_id):
     cursor.execute("INSERT INTO articles (id) VALUES (?)", (article_id,))
     conn.commit()
+
+def save_alert_article(article_url, title, category, source, score, summary, published):
+    try:
+        cursor.execute(
+            "INSERT OR IGNORE INTO alert_articles (article_url, title, category, source, score, summary, published) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (article_url, title, category, source, score, summary, published)
+        )
+        conn.commit()
+    except Exception as e:
+        logging.error(f"save_alert_article failed: {e}")
+
+def save_vulnerability(article_url, cve_id, cvss_score, exploited):
+    try:
+        cursor.execute(
+            "INSERT OR IGNORE INTO vulnerabilities (article_url, cve_id, cvss_score, exploited) VALUES (?, ?, ?, ?)",
+            (article_url, cve_id, cvss_score, int(exploited or 0))
+        )
+        conn.commit()
+    except Exception as e:
+        logging.error(f"save_vulnerability failed: {e}")
+
+def save_feed_stats(feed_url, source, entries_seen, entries_new, entries_sent):
+    try:
+        cursor.execute(
+            "INSERT INTO feed_stats (feed_url, source, entries_seen, entries_new, entries_sent) VALUES (?, ?, ?, ?, ?)",
+            (feed_url, source, entries_seen, entries_new, entries_sent)
+        )
+        conn.commit()
+    except Exception as e:
+        logging.error(f"save_feed_stats failed: {e}")
 
 # =============================
 # SOURCES RSS
@@ -320,25 +389,35 @@ logging.info("Démarrage veille")
 
 for feed_url in feeds:
     feed = feedparser.parse(feed_url)
-    logging.info(f"Entrées trouvées : {len(feed.entries)}")
+    feed_source = urlparse(feed_url).netloc.lower()
+    entries_seen = len(feed.entries)
+    entries_new = 0
+    entries_sent = 0
+
+    logging.info(f"Entrées trouvées : {entries_seen}")
     for entry in feed.entries:
 
         article_id = entry.link
 
         if already_sent(article_id):
             continue
+        entries_new += 1
         logging.info(f"Nouvel article trouvé : {article_id}")
-        
+
         title = entry.title
         summary = entry.summary if "summary" in entry else ""
         text = (title + " " + summary).lower()
 
         category = classify(text)
-    
+
+        cve_id = None
+        cvss_score = None
+        exploited = False
+
         if category == "reg":
             score = compute_regulation_score(text)
 
-        elif category =="vuln": 
+        elif category == "vuln":
             cve_id = extract_cve(text)
             if cve_id:
                 cvss_score = get_cvss_score(cve_id)
@@ -346,7 +425,7 @@ for feed_url in feeds:
                 score = compute_vulnerability_score(text, cvss_score, exploited)
             else:
                 score = compute_vulnerability_score(text)
-        else : 
+        else:
             score = compute_news_score(text)
 
         score += get_source_weight(article_id)
@@ -386,6 +465,19 @@ Score : {score}
         elif category == "reg":
             send_to_discord(DISCORD_WEBHOOK_REG, message)
 
+        # Persist to dashboard tables
+        published_str = None
+        if hasattr(entry, "published_parsed") and entry.published_parsed:
+            published_str = time.strftime("%Y-%m-%dT%H:%M:%S", entry.published_parsed)
+
+        source_domain = urlparse(article_id).netloc.lower()
+        save_alert_article(article_id, title, category, source_domain, score, summary_text, published_str)
+        if category == "vuln":
+            save_vulnerability(article_id, cve_id, cvss_score, exploited)
+
         mark_as_sent(article_id)
+        entries_sent += 1
+
+    save_feed_stats(feed_url, feed_source, entries_seen, entries_new, entries_sent)
 
 logging.info("Fin veille")
