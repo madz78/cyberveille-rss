@@ -1,0 +1,14 @@
+[Unit]
+Description=CyberVeille Streamlit Dashboard
+After=cyberveille-api.service
+
+[Service]
+Type=simple
+User=rb
+WorkingDirectory=your/directory/path
+ExecStart=your/directory/path/venv/bin/streamlit run dashboard/streamlit/app.py --server.port 8501 --server.address 0.0.0.0 --server.headless true
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
