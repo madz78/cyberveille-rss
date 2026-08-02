@@ -1,0 +1,5 @@
+{
+  "api_port": 8888,
+  "dashboard_port": 8501,
+  "admin_token": "change-me-before-use"
+}

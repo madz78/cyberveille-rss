@@ -112,7 +112,7 @@ def save_feed_stats(feed_url, source, entries_seen, entries_new, entries_sent):
 # SOURCES RSS
 # =============================
 
-feeds = [
+_DEFAULT_FEEDS = [
     "https://www.cert.ssi.gouv.fr/feed/",
     "https://www.bleepingcomputer.com/feed/",
     "https://thehackernews.com/rss.xml",
@@ -120,13 +120,30 @@ feeds = [
     "https://www.infosecurity-magazine.com/rss/news/"
 ]
 
-SOURCE_WEIGHTS = {
+_DEFAULT_SOURCE_WEIGHTS = {
     "cert.ssi.gouv.fr": 3,
     "cnil.fr": 3,
     "bleepingcomputer.com": 1,
     "thehackernews.com": 1,
     "infosecurity-magazine.com": 1
 }
+
+
+def _load_feeds_from_db():
+    try:
+        c = sqlite3.connect(DB_PATH)
+        rows = c.execute(
+            "SELECT url, source_name, weight FROM rss_feeds WHERE enabled = 1"
+        ).fetchall()
+        c.close()
+        if rows:
+            return [r[0] for r in rows], {r[1]: r[2] for r in rows}
+    except Exception as e:
+        logging.warning(f"Could not load feeds from DB, using defaults: {e}")
+    return _DEFAULT_FEEDS, _DEFAULT_SOURCE_WEIGHTS
+
+
+feeds, SOURCE_WEIGHTS = _load_feeds_from_db()
 
 # =============================
 # KEYWORDS
